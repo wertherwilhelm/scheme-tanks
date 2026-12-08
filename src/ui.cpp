@@ -2,6 +2,7 @@
 
 #include "editor.h"
 
+#include <X11/XKBlib.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
@@ -54,6 +55,11 @@ const char* const explosion = "#ffcc88";
 const char* const wreck = "#46505a";
 const char* const track = "#64717a";
 const char* const hatch = "#243641";
+const char* const arena_border_driving = "#8af2ce";
+const char* const dialog = "#1d2a37";
+const char* const dialog_edge = "#4a6072";
+const char* const field = "#111b26";
+const char* const row_selected = "#23594e";
 const char* const result_box = "#263747";
 const char* const result_text = "#f5dc9d";
 const std::array<const char*, kTankCount> tank = {"#5ee7bc", "#ffb65c", "#a99aff", "#65bcff"};
@@ -73,7 +79,11 @@ public:
                                      "(DISPLAY must be set), or use --headless.");
         m_window = XCreateSimpleWindow(m_display, DefaultRootWindow(m_display), 0, 0, width, height, 0, 0, 0);
         XStoreName(m_display, m_window, title.c_str());
-        XSelectInput(m_display, m_window, ExposureMask | KeyPressMask | ButtonPressMask | StructureNotifyMask);
+        XSelectInput(m_display, m_window, ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask
+                                              | StructureNotifyMask | FocusChangeMask);
+        // A held key then gives one press and one release, not a release/press pair for
+        // every repeat: "is this key down" can be tracked from the events.
+        XkbSetDetectableAutoRepeat(m_display, True, nullptr);
         m_close_request = XInternAtom(m_display, "WM_DELETE_WINDOW", False);
         XSetWMProtocols(m_display, m_window, &m_close_request, 1);
 
@@ -229,7 +239,20 @@ private:
 
 // ---- The application ---------------------------------------------------------------------
 
-enum class Action { ToggleRun, Step, Restart, CycleSpeed, SaveBrain, NextBot };
+enum class Action { ToggleRun, Step, Restart, CycleSpeed, SaveBrain, NewTank };
+
+// Where typing goes.
+enum class Focus {
+    Editor,     // into the selected tank's program
+    Arena,      // to the tanks: arrow keys and space are "held keys" a program can read
+};
+
+constexpr std::size_t kMaxNameLength = 14;
+
+/// Letters, digits, '-' and '_' only: a tank's name is also its file name when saved.
+bool allowed_in_name(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+}
 
 class App {
 public:
@@ -246,6 +269,7 @@ public:
         while (!m_quit) {
             bool redraw = handle_pending_events();
             if (m_running && Clock::now() >= m_next_tick) {
+                m_arena.keys = held_keys();
                 for (int i = 0; i < m_speed && !m_arena.ended; ++i) m_arena.step();
                 if (m_arena.ended) {
                     m_running = false;
@@ -299,8 +323,8 @@ public:
             case Action::SaveBrain:
                 save_selected_brain();
                 break;
-            case Action::NextBot:
-                load_next_library_bot();
+            case Action::NewTank:
+                open_new_tank_dialog();
                 break;
         }
     }
@@ -318,8 +342,16 @@ public:
         const int typed_length = XLookupString(&event, typed, sizeof typed, &key, nullptr);
         const bool control = event.state & ControlMask;
 
+        if (m_dialog.open) return on_dialog_key(key, std::string_view(typed, typed_length > 0 ? typed_length : 0));
         if (control && (key == XK_Return || key == XK_KP_Enter)) return restart();
         if (control && (key == XK_s || key == XK_S)) return perform(Action::SaveBrain);
+
+        if (m_focus == Focus::Arena) {
+            // Driving: the keys are held state for the tanks, not text.
+            if (const unsigned bit = drive_key(key)) m_held_keys |= bit;
+            else if (key == XK_Escape) set_focus(Focus::Editor);
+            return;
+        }
 
         bool changed = false;
         switch (key) {
@@ -349,6 +381,10 @@ public:
 
     void on_click(const XButtonEvent& event) {
         const bool wheel_up = event.button == 4, wheel_down = event.button == 5;
+        if (m_dialog.open) {
+            if (!wheel_up && !wheel_down) on_dialog_click(event.x, event.y);
+            return;
+        }
         if (wheel_up || wheel_down) return m_editor.scroll_by(wheel_up ? -3 : 3);
 
         for (const Button& button : m_buttons) {
@@ -361,7 +397,13 @@ public:
             if (event.x >= panel_x() && event.y >= top && event.y < top + kRosterCardHeight)
                 return select_tank(slot);
         }
+        // Clicking the battlefield sends the keyboard to the tanks; clicking the editor
+        // sends it back to the program text.
+        if (event.x >= kMargin && event.x < kMargin + arena_size() && event.y >= kArenaTop
+            && event.y < kArenaTop + arena_size())
+            return set_focus(Focus::Arena);
         if (event.x > panel_x() && event.y >= kEditorTop && event.y < editor_bottom()) {
+            set_focus(Focus::Editor);
             const int line = m_editor.first_visible_line() + (event.y - kEditorTop - 8) / kLineHeight;
             const int column = m_editor_first_column + (event.x - editor_text_x()) / kCharWidth;
             m_editor.move_to(line, column);
@@ -379,6 +421,7 @@ public:
         draw_roster();
         draw_editor();
         draw_status_bar();
+        if (m_dialog.open) draw_new_tank_dialog();
         m_canvas.end_frame();
     }
 
@@ -387,6 +430,73 @@ public:
         m_canvas.save_ppm(path);
     }
 
+    void on_key_release(XKeyEvent& event) {
+        m_held_keys &= ~drive_key(XLookupKeysym(&event, 0));
+    }
+
+    void set_focus(Focus focus) {
+        m_focus = focus;
+        m_held_keys = 0;
+        m_notice = focus == Focus::Arena
+            ? "Driving: arrow keys and space go to the tanks. Click the editor (or press Esc) to type again."
+            : "Typing goes to the editor. Click the battlefield to drive a player tank.";
+    }
+
+    /// The keys held down, as the tanks should see them: none unless the arena has focus.
+    unsigned held_keys() const { return m_focus == Focus::Arena ? m_held_keys : 0; }
+
+    // ---- The New tank dialog ---------------------------------------------------------------
+
+    void open_new_tank_dialog() {
+        m_library = Arena::library();
+        if (m_library.empty()) {
+            m_notice = "No .scm files found in the bots directory.";
+            return;
+        }
+        m_dialog.open = true;
+        m_dialog.name = "tank" + std::to_string(m_selected + 1);
+        m_dialog.choice = 0;
+        for (std::size_t i = 0; i < m_library.size(); ++i)
+            if (m_library[i].name == "blank") m_dialog.choice = static_cast<int>(i);
+        m_held_keys = 0;
+    }
+
+    void choose_template(int index) {
+        m_dialog.choice = std::clamp(index, 0, static_cast<int>(m_library.size()) - 1);
+    }
+
+    void type_in_dialog(std::string_view text) {
+        for (char c : text)
+            if (allowed_in_name(c) && m_dialog.name.size() < kMaxNameLength) m_dialog.name += c;
+    }
+
+    void cancel_new_tank() { m_dialog.open = false; }
+
+    /// Put a tank with the dialog's name and the chosen template's program in the selected slot.
+    void create_new_tank() {
+        if (m_dialog.name.empty()) {
+            m_notice = "Give the tank a name first.";
+            return;
+        }
+        const BotFile& chosen = m_library[m_dialog.choice];
+        std::ifstream in(chosen.path);
+        std::ostringstream text;
+        text << in.rdbuf();
+        m_arena.set_program(m_selected, m_dialog.name, text.str());
+        m_editor.attach(&m_arena.tanks[m_selected].source);
+        m_dialog.open = false;
+        m_edited = true;
+
+        // A player tank is no use while the keys go to the editor.
+        const bool player = chosen.name == "player";
+        m_focus = player ? Focus::Arena : Focus::Editor;
+        m_held_keys = 0;
+        m_notice = "New tank '" + m_dialog.name + "' from " + chosen.name + " in slot "
+                   + std::to_string(m_selected + 1) + ". Restart (Ctrl+Enter) to bring it into the arena."
+                   + (player ? " Then drive with the arrow keys and space." : "");
+    }
+
+    bool dialog_open() const { return m_dialog.open; }
     bool running() const { return m_running; }
     Display* display() const { return m_canvas.display(); }
 
@@ -413,6 +523,15 @@ private:
     int editor_rows() const { return std::max(1, (editor_bottom() - kEditorTop - 10) / kLineHeight); }
     int editor_columns() const { return std::max(10, (panel_width() - kEditorGutter - 8) / kCharWidth); }
 
+    // The New tank dialog: a box in the middle of the window.
+    static constexpr int kDialogWidth = 640;
+    static constexpr int kDialogRowHeight = 22;
+    int dialog_height() const { return 150 + static_cast<int>(m_library.size()) * kDialogRowHeight; }
+    int dialog_x() const { return (m_canvas.width() - kDialogWidth) / 2; }
+    int dialog_y() const { return std::max(40, (m_canvas.height() - dialog_height()) / 2); }
+    int dialog_rows_top() const { return dialog_y() + 92; }
+    int dialog_buttons_top() const { return dialog_y() + dialog_height() - 46; }
+
     // World units -> pixels.
     double scale() const { return arena_size() / kWorldSize; }
     int screen_x(double world_x) const { return kMargin + static_cast<int>(world_x * scale()); }
@@ -438,19 +557,23 @@ private:
         add(84, "Restart", Action::Restart);
         add(50, std::to_string(m_speed) + "x", Action::CycleSpeed);
         add(100, "Save brain", Action::SaveBrain);
-        add(92, "Next bot", Action::NextBot);
+        add(92, "New tank", Action::NewTank);
     }
 
     void draw_battlefield() {
         const int size = arena_size();
-        m_canvas.fill_rect(kMargin - 1, kArenaTop - 1, size + 2, size + 2, color::arena_border);
+        const bool driving = m_focus == Focus::Arena;
+        if (driving) m_canvas.fill_rect(kMargin - 3, kArenaTop - 3, size + 6, size + 6, color::arena_border_driving);
+        else m_canvas.fill_rect(kMargin - 1, kArenaTop - 1, size + 2, size + 2, color::arena_border);
         m_canvas.fill_rect(kMargin, kArenaTop, size, size, color::arena_floor);
         for (int k = 0; k <= 16; ++k) {
             const int offset = k * size / 16;
             m_canvas.line(kMargin + offset, kArenaTop, kMargin + offset, kArenaTop + size, color::arena_grid);
             m_canvas.line(kMargin, kArenaTop + offset, kMargin + size, kArenaTop + offset, color::arena_grid);
         }
-        m_canvas.text(kMargin + 14, kArenaTop + 23, "LIVE FIRE / 800 x 800", color::text_faint);
+        m_canvas.text(kMargin + 14, kArenaTop + 23,
+                      driving ? "DRIVING / arrow keys + space" : "LIVE FIRE / 800 x 800  (click here to drive)",
+                      driving ? color::arena_border_driving : color::text_faint);
 
         for (const Rect& block : obstacles()) {
             const int x = screen_x(block.left), y = screen_y(block.top);
@@ -560,7 +683,7 @@ private:
         const Tank& tank = m_arena.tanks[m_selected];
         m_canvas.text(x, 389, "SCHEME EDITOR  /  " + tank.name + (m_edited ? "  [edited]" : ""),
                       color::tank[m_selected], Font::Bold);
-        m_canvas.text(x, 411, "Ctrl+Enter restart | Ctrl+S save | Tab inserts spaces | click a card to switch tank",
+        m_canvas.text(x, 411, "Ctrl+Enter restart | Ctrl+S save | click a card to switch tank | click the arena to drive",
                       "#849aab", Font::Mono);
         m_canvas.fill_rect(x, kEditorTop, panel_width(), editor_bottom() - kEditorTop, color::editor_background);
 
@@ -604,8 +727,80 @@ private:
                       "(throttle! -1..1) (turn! deg) (aim! deg) (fire!) (say! \"text\") (next-tick!)",
                       color::hint, Font::Mono);
         m_canvas.text(x, m_canvas.height() - 39,
-                      "(enemy-bearing) (enemy-visible?) (scan deg) (enemies) (shells) (lead-bearing)",
+                      "(enemy-bearing) (enemy-visible?) (scan deg) (enemies) (shells) (key-down? 'up)",
                       color::hint, Font::Mono);
+    }
+
+    void draw_new_tank_dialog() {
+        const int x = dialog_x(), y = dialog_y(), height = dialog_height();
+        m_canvas.fill_rect(x - 1, y - 1, kDialogWidth + 2, height + 2, color::dialog_edge);
+        m_canvas.fill_rect(x, y, kDialogWidth, height, color::dialog);
+        m_canvas.text(x + 20, y + 30, "NEW TANK  /  slot " + std::to_string(m_selected + 1),
+                      color::tank[m_selected], Font::Bold);
+
+        // Name field, with a caret.
+        m_canvas.text(x + 20, y + 62, "Name", color::text_dim);
+        m_canvas.fill_rect(x + 70, y + 46, 190, 24, color::field);
+        m_canvas.text(x + 78, y + 62, m_dialog.name, color::text_bright, Font::Mono);
+        const int caret_x = x + 78 + static_cast<int>(m_dialog.name.size()) * kCharWidth + 1;
+        m_canvas.line(caret_x, y + 50, caret_x, y + 66, color::tank[m_selected]);
+        m_canvas.text(x + 275, y + 62, "letters, digits, - and _", color::text_faint, Font::Mono);
+
+        m_canvas.text(x + 20, y + 86, "Start from", color::text_dim);
+        for (std::size_t i = 0; i < m_library.size(); ++i) {
+            const int row_y = dialog_rows_top() + static_cast<int>(i) * kDialogRowHeight;
+            const bool chosen = static_cast<int>(i) == m_dialog.choice;
+            if (chosen) m_canvas.fill_rect(x + 14, row_y, kDialogWidth - 28, kDialogRowHeight - 2, color::row_selected);
+            m_canvas.text(x + 22, row_y + 15, m_library[i].name, chosen ? color::text_bright : color::code, Font::Mono);
+            const std::size_t room = static_cast<std::size_t>((kDialogWidth - 170) / kCharWidth);
+            m_canvas.text(x + 140, row_y + 15, m_library[i].summary.substr(0, room),
+                          chosen ? color::button_active_text : color::text_dim, Font::Mono);
+        }
+
+        const int buttons = dialog_buttons_top();
+        m_canvas.fill_rect(x + 20, buttons, 90, kButtonHeight, color::button_active);
+        m_canvas.text(x + 36, buttons + 21, "Create", color::button_active_text);
+        m_canvas.fill_rect(x + 120, buttons, 90, kButtonHeight, color::button);
+        m_canvas.text(x + 138, buttons + 21, "Cancel", color::text);
+        m_canvas.text(x + 230, buttons + 21, "Up/Down choose | Enter creates | Esc cancels", color::text_faint, Font::Mono);
+    }
+
+    void on_dialog_key(KeySym key, std::string_view typed) {
+        switch (key) {
+            case XK_Escape:    return cancel_new_tank();
+            case XK_Return:
+            case XK_KP_Enter:  return create_new_tank();
+            case XK_Up:        return choose_template(m_dialog.choice - 1);
+            case XK_Down:      return choose_template(m_dialog.choice + 1);
+            case XK_BackSpace:
+                if (!m_dialog.name.empty()) m_dialog.name.pop_back();
+                return;
+            default:
+                type_in_dialog(typed);
+        }
+    }
+
+    void on_dialog_click(int click_x, int click_y) {
+        const int x = dialog_x(), buttons = dialog_buttons_top();
+        if (click_y >= buttons && click_y < buttons + kButtonHeight) {
+            if (click_x >= x + 20 && click_x < x + 110) return create_new_tank();
+            if (click_x >= x + 120 && click_x < x + 210) return cancel_new_tank();
+        }
+        const int row = (click_y - dialog_rows_top()) / kDialogRowHeight;
+        if (click_y >= dialog_rows_top() && row < static_cast<int>(m_library.size()) && click_x >= x
+            && click_x < x + kDialogWidth)
+            choose_template(row);
+    }
+
+    static unsigned drive_key(KeySym key) {
+        switch (key) {
+            case XK_Up:    return kKeyUp;
+            case XK_Down:  return kKeyDown;
+            case XK_Left:  return kKeyLeft;
+            case XK_Right: return kKeyRight;
+            case XK_space: return kKeySpace;
+            default:       return 0;
+        }
     }
 
     void draw_status_bar() {
@@ -626,6 +821,8 @@ private:
             if (m_canvas.is_close_request(event)) m_quit = true;
             else if (event.type == ConfigureNotify) m_canvas.resize(event.xconfigure.width, event.xconfigure.height);
             else if (event.type == KeyPress) on_key(event.xkey);
+            else if (event.type == KeyRelease) on_key_release(event.xkey);
+            else if (event.type == FocusOut) m_held_keys = 0;     // we will not see the releases
             else if (event.type == ButtonPress) on_click(event.xbutton);
         }
         return any;
@@ -643,27 +840,6 @@ private:
         m_notice = out ? "Saved " + path.string() : "Save failed: " + path.string();
     }
 
-    void load_next_library_bot() {
-        if (m_library.empty()) {
-            m_notice = "No .scm files found in the bots directory.";
-            return;
-        }
-        // Step through the shipped bots, starting after the one this slot holds now.
-        const std::string& current = m_arena.tanks[m_selected].name;
-        std::size_t index = 0;
-        for (std::size_t i = 0; i < m_library.size(); ++i)
-            if (m_library[i].name == current) index = (i + 1) % m_library.size();
-        const BotFile& bot = m_library[index];
-
-        std::ifstream in(bot.path);
-        std::ostringstream text;
-        text << in.rdbuf();
-        m_arena.set_program(m_selected, bot.name, text.str());
-        m_editor.attach(&m_arena.tanks[m_selected].source);
-        m_edited = true;
-        m_notice = "Loaded " + bot.name + " into slot " + std::to_string(m_selected + 1) + ". Restart to use it.";
-    }
-
     struct Button {
         int x, y, w;
         Action action;
@@ -676,6 +852,14 @@ private:
     std::vector<BotFile> m_library;
     std::vector<Button> m_buttons;
 
+    struct NewTankDialog {
+        bool open = false;
+        std::string name;
+        int choice = 0;                 // index into m_library
+    } m_dialog;
+
+    Focus m_focus = Focus::Editor;
+    unsigned m_held_keys = 0;           // Key bits currently down (meaningful with Focus::Arena)
     int m_selected = 0;
     int m_speed = 1;                    // simulation ticks per frame
     bool m_running = false;
@@ -721,17 +905,56 @@ int run_ui_test(Arena& arena, const std::string& screenshot_path) {
     app.on_key(key);
     require(arena.tanks[1].source == original, "Backspace deletes");
 
-    // Swap in the next library bot and back out of it.
-    const std::string name_before = arena.tanks[1].name;
-    app.perform(Action::NextBot);
-    require(arena.tanks[1].name != name_before, "Next bot loads a different program");
-    arena.set_program(1, name_before, original);
-    app.select_tank(1);
+    // New tank: name it, pick the player template, create.
+    app.perform(Action::NewTank);
+    require(app.dialog_open(), "New tank opens the dialog");
+    key.keycode = XKeysymToKeycode(app.display(), XK_BackSpace);
+    for (int i = 0; i < 8; ++i) app.on_key(key);                    // clear the suggested name
+    app.type_in_dialog("ace pilot!_1");                             // the space and '!' are refused
+    const std::vector<BotFile> library = Arena::library();
+    int player_row = -1;
+    for (std::size_t i = 0; i < library.size(); ++i)
+        if (library[i].name == "player") player_row = static_cast<int>(i);
+    require(player_row >= 0, "the player template ships");
+    app.choose_template(player_row);
+    app.save_screenshot(screenshot_path + ".dialog.ppm");
+    key.keycode = XKeysymToKeycode(app.display(), XK_Return);
+    app.on_key(key);
+    require(!app.dialog_open(), "Enter creates the tank and closes the dialog");
+    require(arena.tanks[1].name == "acepilot_1", "the tank has the typed name: " + arena.tanks[1].name);
+    require(arena.tanks[1].source.find("key-down?") != std::string::npos, "and the player template's program");
+    require(arena.tanks[1].source != original, "which replaced the old program");
+
+    // Cancelling changes nothing.
+    app.perform(Action::NewTank);
+    key.keycode = XKeysymToKeycode(app.display(), XK_Escape);
+    app.on_key(key);
+    require(!app.dialog_open() && arena.tanks[1].name == "acepilot_1", "Esc cancels the dialog");
+
+    // Drive it: creating a player tank gave the keyboard to the arena.
+    app.restart();
+    app.perform(Action::ToggleRun);                                 // pause: step by hand
+    const double start_x = arena.tanks[1].x, start_y = arena.tanks[1].y;
+    key.keycode = XKeysymToKeycode(app.display(), XK_Up);
+    app.on_key(key);
+    require(app.held_keys() == kKeyUp, "an arrow key is held while the arena has focus");
+    for (int tick = 0; tick < 6; ++tick) {
+        arena.keys = app.held_keys();
+        arena.step();
+    }
+    require(std::hypot(arena.tanks[1].x - start_x, arena.tanks[1].y - start_y) > 10, "the held key drives the tank");
+    app.on_key_release(key);
+    require(app.held_keys() == 0, "releasing the key lets go");
+    app.set_focus(Focus::Editor);
+    app.on_key(key);
+    require(app.held_keys() == 0, "with the editor focused the keys are not driving");
+    app.set_focus(Focus::Arena);
+    arena.keys = 0;
 
     app.restart();
     for (int tick = 0; tick < 75 && !arena.ended; ++tick) arena.step();
     app.save_screenshot(screenshot_path);
-    std::cout << "PASS window: controls, editor, bot library, rendering; screenshot " << screenshot_path << "\n";
+    std::cout << "PASS window: controls, editor, new-tank dialog, driving, rendering; screenshot " << screenshot_path << "\n";
     return 0;
 }
 

@@ -23,8 +23,27 @@ cannot affect the arena or the other tanks.
 
 In the window: click a roster card to select a tank and edit its program. **Restart**
 (Ctrl+Enter) reloads all four programs and starts a new match. **Run/Pause**, **Step** and
-**1x/2x/4x** control the simulation. **Next bot** cycles the shipped bots into the selected
-slot. **Save brain** (Ctrl+S) writes the selected program to `./saved-bots/<name>.scm`.
+**1x/2x/4x** control the simulation. **Save brain** (Ctrl+S) writes the selected program to
+`./saved-bots/<name>.scm`.
+
+### New tank
+
+**New tank** replaces the selected slot's tank. Type a name, choose what to start from,
+and press Enter; the program appears in the editor for you to change, and joins the match
+at the next Restart. The starting points are the `.scm` files in [bots/](bots/) — the
+shipped tanks, two blank skeletons (`blank` for a `(tick)` program, `blank-program` for a
+`(run)` program), and `player`. Each is listed with its first comment line, so a file you
+add to that directory becomes a starting point too.
+
+### Driving a tank yourself
+
+Create a tank from `player`, Restart, and drive: **arrow keys** move and turn, **space**
+fires. Click the battlefield to send the keyboard to the tanks (its border lights up);
+click the editor, or press Esc, to type again.
+
+The player tank is an ordinary Scheme program that reads the keyboard with
+`(key-down? 'up)`, so you can change how it drives. One line makes its turret aim for you
+while you steer. Any program can read the keys, so a tank can be as automatic as you like.
 
 ## Build
 
@@ -66,7 +85,7 @@ cmake --build build-source -j4
 ## Programming a tank
 
 A program is one Scheme file in one of two styles. Its globals are private to its tank
-and last until the next Restart. The six programs in [bots/](bots/) are worked examples.
+and last until the next Restart. The programs in [bots/](bots/) are worked examples.
 
 **Callback style** — define `(tick)`. It is called once per tick; set this tick's commands
 and return.
@@ -138,6 +157,7 @@ procedure and the value: `throttle!: argument 1: expected a real number, got "fa
 | `(enemies)` | Every living opponent, as `(id x y health distance bearing)` |
 | `(shells)` | Every enemy shell in flight, as `(x y vx vy)` |
 | `(obstacles)` | The blocks, as `(left top right bottom)` |
+| `(key-down? 'up)` | Is that key held? The keys are `up`, `down`, `left`, `right`, `space`. Always `#f` unless the window's battlefield has the keyboard |
 
 ### Helpers
 

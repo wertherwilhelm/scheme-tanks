@@ -27,11 +27,21 @@ struct ShellState {
     double x = 0, y = 0, vx = 0, vy = 0;
 };
 
+/// The keys a person can drive a tank with. A snapshot carries which are held down.
+enum Key : unsigned {
+    kKeyUp = 1u << 0,
+    kKeyDown = 1u << 1,
+    kKeyLeft = 1u << 2,
+    kKeyRight = 1u << 3,
+    kKeySpace = 1u << 4,
+};
+
 /// The world as one tank sees it at the start of a tick. Every tank gets the same world.
 struct Snapshot {
     int self = 0;                       // this tank's slot, 0..3
     double cooldown = 0;                // seconds until this tank's gun can fire
     double time = 0;                    // elapsed match seconds
+    unsigned keys = 0;                  // Key bits held down on the keyboard right now
     std::array<TankState, kTankCount> tanks{};
     std::vector<ShellState> shells;
 };

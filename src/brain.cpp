@@ -174,6 +174,17 @@ void Brain::bind_sensors() {
         return std::vector<Rect>(obstacles().begin(), obstacles().end());
     });
 
+    // The keyboard, for a tank a person drives: (key-down? 'left). Every program can see
+    // it, so a program can also be half automatic (you steer, it aims).
+    s.bind("key-down?", [this](const zombie::symbol& key) {
+        if (key.name == "up") return (m_world.keys & kKeyUp) != 0;
+        if (key.name == "down") return (m_world.keys & kKeyDown) != 0;
+        if (key.name == "left") return (m_world.keys & kKeyLeft) != 0;
+        if (key.name == "right") return (m_world.keys & kKeyRight) != 0;
+        if (key.name == "space") return (m_world.keys & kKeySpace) != 0;
+        throw std::invalid_argument("the keys are up, down, left, right and space, not " + key.name);
+    });
+
     // Geometry.
     s.bind("angle-delta", [](double target, double current) { return wrap_degrees(target - current); });
     s.bind("bearing-to", [this](double x, double y) { return bearing_of(x - self().x, y - self().y); });

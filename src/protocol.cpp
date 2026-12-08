@@ -19,7 +19,7 @@ std::string single_line(std::string text, std::size_t max_length) {
 std::string encode(const Snapshot& snapshot) {
     std::ostringstream out;
     out.precision(12);
-    out << snapshot.self << ' ' << snapshot.cooldown << ' ' << snapshot.time;
+    out << snapshot.self << ' ' << snapshot.cooldown << ' ' << snapshot.time << ' ' << snapshot.keys;
     for (const TankState& tank : snapshot.tanks) {
         out << ' ' << tank.alive << ' ' << tank.x << ' ' << tank.y << ' ' << tank.heading << ' '
             << tank.turret << ' ' << tank.health << ' ' << tank.vx << ' ' << tank.vy;
@@ -35,7 +35,7 @@ std::string encode(const Snapshot& snapshot) {
 
 bool decode(const std::string& line, Snapshot& snapshot) {
     std::istringstream in(line);
-    if (!(in >> snapshot.self >> snapshot.cooldown >> snapshot.time)) return false;
+    if (!(in >> snapshot.self >> snapshot.cooldown >> snapshot.time >> snapshot.keys)) return false;
     if (snapshot.self < 0 || snapshot.self >= kTankCount) return false;
     for (TankState& tank : snapshot.tanks) {
         if (!(in >> tank.alive >> tank.x >> tank.y >> tank.heading >> tank.turret >> tank.health

@@ -58,8 +58,14 @@ std::vector<BotFile> Arena::library() {
     std::vector<BotFile> bots;
     std::error_code ignored;
     for (const auto& entry : std::filesystem::directory_iterator(TANK_BOTS_DIR, ignored)) {
-        if (entry.path().extension() == ".scm")
-            bots.push_back({entry.path().stem().string(), entry.path()});
+        if (entry.path().extension() != ".scm") continue;
+        // The summary is the file's first line, without its comment marker.
+        std::ifstream in(entry.path());
+        std::string summary;
+        std::getline(in, summary);
+        const std::size_t text = summary.find_first_not_of("; ");
+        summary = text == std::string::npos ? "" : summary.substr(text);
+        bots.push_back({entry.path().stem().string(), entry.path(), summary});
     }
     std::sort(bots.begin(), bots.end(), [](const BotFile& a, const BotFile& b) { return a.name < b.name; });
     return bots;
@@ -159,6 +165,7 @@ Snapshot Arena::snapshot_for(int slot) const {
     world.self = slot;
     world.cooldown = tanks[slot].cooldown;
     world.time = time;
+    world.keys = keys;
     for (int i = 0; i < kTankCount; ++i) {
         const Tank& tank = tanks[i];
         world.tanks[i] = {tank.alive(), tank.x, tank.y, tank.heading, tank.turret,

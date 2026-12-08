@@ -70,6 +70,7 @@ struct MatchOptions {
 struct BotFile {
     std::string name;               // file name without ".scm"
     std::filesystem::path path;
+    std::string summary;            // its first comment line: "HUNTER / close the gap ..."
 };
 
 class Arena {
@@ -95,6 +96,7 @@ public:
     int alive_count() const;
 
     std::array<Tank, kTankCount> tanks;
+    unsigned keys = 0;              // Key bits held down now; every brain sees them next tick
     std::vector<Shell> shells;
     std::vector<Effect> effects;
     double time = 0;                // elapsed match seconds

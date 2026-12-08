@@ -8,7 +8,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -61,11 +63,13 @@ void test_protocol() {
     sent.self = 2;
     sent.cooldown = 0.25;
     sent.time = 12.5;
+    sent.keys = kKeyLeft | kKeySpace;
     sent.tanks[1] = {true, 10.5, 20.25, -90, 45, 60, 3, -4};
     sent.shells = {{3, 1, 2, 3, 4}, {0, 5, 6, 7, 8}};
     Snapshot got;
     require(decode(encode(sent), got), "snapshot decodes");
-    require(got.self == 2 && near(got.cooldown, 0.25) && near(got.time, 12.5), "snapshot header");
+    require(got.self == 2 && near(got.cooldown, 0.25) && near(got.time, 12.5)
+                && got.keys == (kKeyLeft | kKeySpace), "snapshot header");
     require(got.tanks[1].alive && near(got.tanks[1].y, 20.25) && near(got.tanks[1].vy, -4)
                 && !got.tanks[0].alive, "snapshot tanks");
     require(got.shells.size() == 2 && got.shells[1].owner == 0 && near(got.shells[1].vy, 8), "snapshot shells");
@@ -283,6 +287,52 @@ void test_errors_are_contained(Arena& arena) {
     pass("runtime, syntax and missing-entry-point errors are contained");
 }
 
+// A tank a person drives: the shipped player program turns held keys into commands.
+void test_player_tank(Arena& arena) {
+    std::string player;
+    for (const BotFile& bot : Arena::library()) {
+        if (bot.name != "player") continue;
+        std::ifstream in(bot.path);
+        std::ostringstream text;
+        text << in.rdbuf();
+        player = text.str();
+        require(bot.summary.rfind("PLAYER", 0) == 0, "a library entry carries its first line as a summary");
+    }
+    require(!player.empty(), "the player program ships in the bots directory");
+    load(arena, player);
+    require(arena.reset(), "the player program loads");
+    Tank& tank = arena.tanks[0];
+
+    const double start_x = tank.x, start_y = tank.y, start_heading = tank.heading;
+    for (int tick = 0; tick < 5; ++tick) arena.step();
+    require(near(tank.x, start_x) && near(tank.y, start_y) && tank.shots == 0, "with no keys held it stays put");
+
+    arena.keys = kKeyUp;
+    for (int tick = 0; tick < 5; ++tick) arena.step();
+    require(std::hypot(tank.x - start_x, tank.y - start_y) > 10, "up drives forward");
+    require(near(tank.heading, start_heading), "and does not turn");
+
+    arena.keys = kKeyRight | kKeySpace;
+    for (int tick = 0; tick < 5; ++tick) arena.step();
+    require(tank.heading > start_heading + 20, "right turns clockwise");
+    require(tank.shots == 1, "space fires (once per reload)");
+
+    arena.keys = kKeyDown | kKeyLeft;
+    const double before_x = tank.x, before_y = tank.y, before_heading = tank.heading;
+    for (int tick = 0; tick < 3; ++tick) arena.step();
+    require(tank.command.drive == -1 && tank.heading < before_heading, "down reverses, left turns back");
+    require(!near(tank.x, before_x) || !near(tank.y, before_y), "it moves in reverse");
+    arena.keys = 0;
+
+    // Any program may read the keys; an unknown key name is an error with a helpful message.
+    load(arena, "(define (tick) (if (key-down? 'enter) (fire!)))");
+    require(arena.reset(), "a program naming an unknown key loads");
+    arena.step();
+    require(!arena.tanks[0].alive() && arena.tanks[0].status.find("up, down, left, right and space") != std::string::npos,
+            "an unknown key is reported: " + arena.tanks[0].status);
+    pass("a player tank is driven by held keys");
+}
+
 // Zombie has five evaluators. The same programs must play the same match on each of them:
 // if two disagree, one of them computed something wrong.
 void test_every_evaluator_plays_the_same_match(const std::string& executable) {
@@ -343,6 +393,7 @@ int run_self_test(const std::string& executable) {
         test_slow_and_stuck_brains(arena);
         test_errors_are_contained(arena);
         test_random_starts(arena);
+        test_player_tank(arena);
         test_every_evaluator_plays_the_same_match(executable);
         std::cout << "All self-tests passed.\n";
         return 0;
