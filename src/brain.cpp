@@ -3,7 +3,7 @@
 #include "geometry.h"
 #include "protocol.h"
 
-#include <zombie.h>
+#include <zombie/embedding.h>
 
 #include <cmath>
 #include <cstdlib>

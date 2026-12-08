@@ -1,7 +1,7 @@
 # Scheme Tanks
 
 A C++ / X11 tank arena where each of four tanks is driven by its own Scheme program,
-embedding Zombie Scheme through its `zombie.h` API. Every tank's program runs in a
+embedding Zombie Scheme through its `<zombie/embedding.h>` API. Every tank's program runs in a
 separate process with a private engine, so a crash, error or infinite loop in one brain
 cannot affect the arena or the other tanks.
 
@@ -106,14 +106,23 @@ cmake --build build -j4
 ctest --test-dir build --output-on-failure
 ```
 
-By default this links the static libraries already built in
-`/mnt/c/work/linux-zombie/build-release`, and includes one header from the checkout
-(`ZombieLib/zombie.h`). The two must match: rebuild that directory after updating Zombie
-(`cmake --build /mnt/c/work/linux-zombie/build-release --target ZombieLib`). To build
-Zombie from source inside this project's build tree instead:
+By default this uses the Zombie package installed at
+`/mnt/c/work/linux-zombie/build-release/install` (`find_package(Zombie)`, then the one
+target `zombie::embedding`). The header and the libraries come from that same prefix, so
+they cannot disagree. To refresh it after updating Zombie:
 
 ```bash
-cmake -S . -B build-source -DCMAKE_BUILD_TYPE=Release -DZOMBIE_PREBUILT_DIR=
+cd /mnt/c/work/linux-zombie
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DZOMBIE_BUILD_TESTS=OFF
+cmake --build build-release -j4
+cmake --install build-release --prefix build-release/install
+```
+
+Use another installation with `-DZOMBIE_PREFIX=/some/prefix`. With no installed package
+(`-DZOMBIE_PREFIX=`), Zombie is built from its checkout inside this project's build tree:
+
+```bash
+cmake -S . -B build-source -DCMAKE_BUILD_TYPE=Release -DZOMBIE_PREFIX=
 cmake --build build-source -j4
 ```
 
@@ -243,7 +252,7 @@ one line of commands back.
 
 ### How the brain uses Zombie
 
-`src/brain.cpp` is the whole embedding, and it includes one Zombie header, `zombie.h`:
+`src/brain.cpp` is the whole embedding, and it includes one Zombie header, `<zombie/embedding.h>`:
 
 - **One engine per tank**: `zombie::engine`, with its own heap and globals.
 - **Sensors and commands are C++ lambdas** given to `engine.bind`. Their parameter and

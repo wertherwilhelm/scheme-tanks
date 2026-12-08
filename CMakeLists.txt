@@ -4,12 +4,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Zombie Scheme is an external dependency; this project never modifies it.
-#   ZOMBIE_SOURCE_DIR    its checkout (headers always come from here)
-#   ZOMBIE_PREBUILT_DIR  a build directory holding its static libraries; set it to an
-#                        empty string to build Zombie from source inside this build tree.
+#   ZOMBIE_PREFIX      where Zombie is installed (cmake --install <build> --prefix <here>).
+#   ZOMBIE_SOURCE_DIR  its checkout; used only when no installed package is found, to
+#                      build Zombie from source inside this build tree.
 set(ZOMBIE_SOURCE_DIR "/mnt/c/work/linux-zombie" CACHE PATH "Zombie Scheme checkout")
-set(ZOMBIE_PREBUILT_DIR "${ZOMBIE_SOURCE_DIR}/build-release" CACHE PATH
-    "Existing Zombie libraries; empty builds them locally")
+set(ZOMBIE_PREFIX "${ZOMBIE_SOURCE_DIR}/build-release/install" CACHE PATH
+    "Installed Zombie package; empty builds Zombie from ZOMBIE_SOURCE_DIR")
 
 find_package(X11 REQUIRED)
 find_package(Threads REQUIRED)
@@ -31,23 +31,19 @@ target_compile_definitions(scheme-tanks PRIVATE
   TANK_PRELUDE="${CMAKE_CURRENT_SOURCE_DIR}/scheme/prelude.scm")
 target_compile_options(scheme-tanks PRIVATE -Wall -Wextra -Wpedantic)
 
-if(ZOMBIE_PREBUILT_DIR)
-  # zombie.h is the whole embedding API and includes nothing else of Zombie's, so one
-  # include directory is enough. The libraries must have been built from the same checkout:
-  # rebuild ZOMBIE_PREBUILT_DIR after updating Zombie.
-  target_include_directories(scheme-tanks SYSTEM PRIVATE "${ZOMBIE_SOURCE_DIR}/ZombieLib")
-  foreach(component ZombieLib ZombieNative ZombieCompilerIR ZombieBytecode
-                    ZombieEvaluators ZombieRuntime ZombieSexp GarbageCollector)
-    target_link_libraries(scheme-tanks PRIVATE "${ZOMBIE_PREBUILT_DIR}/lib${component}.a")
-  endforeach()
-  target_link_libraries(scheme-tanks PRIVATE
-    "${ZOMBIE_PREBUILT_DIR}/third_party/asmjit/libasmjit.a"
-    "${ZOMBIE_PREBUILT_DIR}/libtommath.a")
+# <zombie/embedding.h> is the whole embedding API, and zombie::embedding is the one target:
+# it brings the header and every archive, from the same place, so they cannot disagree.
+if(ZOMBIE_PREFIX)
+  find_package(Zombie 0.1 QUIET PATHS "${ZOMBIE_PREFIX}" NO_DEFAULT_PATH)
+endif()
+if(Zombie_FOUND)
+  message(STATUS "Zombie ${Zombie_VERSION} from ${Zombie_DIR}")
 else()
+  message(STATUS "No installed Zombie package; building ${ZOMBIE_SOURCE_DIR}")
   set(ZOMBIE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
   add_subdirectory("${ZOMBIE_SOURCE_DIR}" zombie EXCLUDE_FROM_ALL)
-  target_link_libraries(scheme-tanks PRIVATE ZombieLib)
 endif()
+target_link_libraries(scheme-tanks PRIVATE zombie::embedding)
 target_link_libraries(scheme-tanks PRIVATE X11::X11 Threads::Threads ${CMAKE_DL_LIBS})
 
 enable_testing()

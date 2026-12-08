@@ -1,6 +1,6 @@
 #include "map.h"
 
-#include <zombie.h>
+#include <zombie/embedding.h>
 
 #include <algorithm>
 #include <cmath>
