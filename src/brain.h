@@ -8,8 +8,10 @@
 
 namespace tanks {
 
-/// Entry point of `scheme-tanks --brain <program.scm>`. Never returns normally to main():
+/// Entry point of `scheme-tanks --brain <program.scm> [blocks-file]`. Never returns normally to main():
 /// the process exits with 0 when the arena closes the pipe, non-zero on failure.
-int run_brain(const std::string& program_path, const std::string& prelude_path);
+/// `blocks_path` names a file listing the map's blocks (empty: the default layout).
+int run_brain(const std::string& program_path, const std::string& prelude_path,
+              const std::string& blocks_path);
 
 }  // namespace tanks

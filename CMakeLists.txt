@@ -20,12 +20,14 @@ add_executable(scheme-tanks
   src/brain.cpp         # child process hosting one tank's Scheme engine
   src/brain_process.cpp # the arena's handle on a brain: fork, pipes, deadlines
   src/protocol.cpp      # the lines exchanged between arena and brain
+  src/map.cpp           # battlefield layouts (maps/*.scm)
   src/tournament.cpp    # headless single matches and tournaments
   src/ui.cpp            # the X11 window
   src/selftest.cpp      # built-in tests
 )
 target_compile_definitions(scheme-tanks PRIVATE
   TANK_BOTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/bots"
+  TANK_MAPS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/maps"
   TANK_PRELUDE="${CMAKE_CURRENT_SOURCE_DIR}/scheme/prelude.scm")
 target_compile_options(scheme-tanks PRIVATE -Wall -Wextra -Wpedantic)
 

@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
+#include <vector>
 #include <limits>
 
 namespace tanks {
@@ -64,18 +66,29 @@ struct Rect {
     }
 };
 
-/// Solid blocks. Tanks cannot enter them and shells stop at them. The layout is fixed and
-/// symmetric, so no starting corner has an advantage.
-inline const std::array<Rect, 5>& obstacles() {
-    static const std::array<Rect, 5> blocks = {{
+/// The layout every program starts with: a centre block and four bars.
+inline std::vector<Rect> default_obstacles() {
+    return {
         {360, 360, 440, 440},    // centre
         {170, 380, 270, 420},    // west bar
         {530, 380, 630, 420},    // east bar
         {380, 170, 420, 270},    // north bar
         {380, 530, 420, 630},    // south bar
-    }};
+    };
+}
+
+namespace detail {
+inline std::vector<Rect>& current_obstacles() {
+    static std::vector<Rect> blocks = default_obstacles();
     return blocks;
 }
+}  // namespace detail
+
+/// The solid blocks of the map being played. Tanks cannot enter them and shells stop at
+/// them. Every geometry function below reads this; a process sets it once per match (the
+/// arena from the chosen map, each brain from what the arena tells it).
+inline const std::vector<Rect>& obstacles() { return detail::current_obstacles(); }
+inline void set_obstacles(std::vector<Rect> blocks) { detail::current_obstacles() = std::move(blocks); }
 
 /// Where along the segment (x0,y0)->(x1,y1) it first enters `rect`, as a fraction in
 /// [0, 1]; a value above 1 means it never does. (Slab test.)

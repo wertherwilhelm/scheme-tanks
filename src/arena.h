@@ -7,6 +7,7 @@
 
 #include "brain_process.h"
 #include "geometry.h"
+#include "map.h"
 #include "protocol.h"
 
 #include <array>
@@ -82,6 +83,12 @@ public:
     /// The .scm files shipped in the bots directory, sorted by name.
     static std::vector<BotFile> library();
 
+    /// Choose the battlefield (takes effect at the next reset()).
+    void set_map(Map map) { m_next_map = std::move(map); }
+    /// The map being played now, and the one the next reset() will use.
+    const Map& map() const { return m_map; }
+    const Map& next_map() const { return m_next_map; }
+
     /// Put a program in a slot (takes effect at the next reset()).
     void set_program(int slot, const std::string& name, const std::string& source);
 
@@ -121,6 +128,8 @@ private:
 
     std::string m_executable;
     std::filesystem::path m_session_dir;    // holds the program files the brains load
+    Map m_map;                              // in play (its blocks are geometry's obstacles())
+    Map m_next_map;                         // chosen for the next match
 };
 
 }  // namespace tanks

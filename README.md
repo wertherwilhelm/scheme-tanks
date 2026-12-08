@@ -16,6 +16,8 @@ cannot affect the arena or the other tanks.
 ./build/scheme-tanks --headless               # one match, no window, as fast as it will go
 ./build/scheme-tanks --tournament 20          # 20 matches from scattered starts, results table
 ./build/scheme-tanks --bot 1 my.scm --bot 3 bots/rover.scm   # choose programs for slots 1..4
+./build/scheme-tanks --map pillars            # play on another map (also with --headless, --tournament)
+./build/scheme-tanks --maps                   # list the maps
 ./build/scheme-tanks --random --seed 5        # scatter the starting positions
 ./build/scheme-tanks --self-test
 ./build/scheme-tanks --help
@@ -25,6 +27,8 @@ In the window: click a roster card to select a tank and edit its program. **Rest
 (Ctrl+Enter) reloads all four programs and starts a new match. **Run/Pause**, **Step** and
 **1x/2x/4x** control the simulation. **Save brain** (Ctrl+S) writes the selected program to
 `./saved-bots/<name>.scm`.
+
+**Map** moves to the next map and starts a new match on it.
 
 ### New tank
 
@@ -44,6 +48,53 @@ click the editor, or press Esc, to type again.
 The player tank is an ordinary Scheme program that reads the keyboard with
 `(key-down? 'up)`, so you can change how it drives. One line makes its turret aim for you
 while you steer. Any program can read the keys, so a tank can be as automatic as you like.
+
+## Maps
+
+A map says where the blocks are and, optionally, where the tanks start. The shipped ones
+are in [maps/](maps/):
+
+| Map | |
+| --- | --- |
+| `crossroads` | A centre block and four bars. The default. |
+| `open` | No cover at all. |
+| `pillars` | A grid of sixteen small pillars. |
+| `corridors` | Long walls with gaps; three lanes. |
+| `fortress` | A walled keep in the middle with four gates. |
+
+A map is a small Scheme program, so a layout can be written out block by block or
+generated with a loop. It has two procedures and one constant:
+
+```scheme
+; PILLARS / a grid of small pillars: short sight lines everywhere.
+(define (row y)
+  (let loop ((x 220))
+    (if (<= x 580)
+        (begin
+          (block (- x 18) (- y 18) (+ x 18) (+ y 18))    ; (block left top right bottom)
+          (loop (+ x 120))))))
+
+(row 220) (row 340) (row 460) (row 580)
+
+(start 100 100)                                          ; optional: (start x y), up to four
+```
+
+- `(block left top right bottom)` adds a solid block, in arena units (0 to 800).
+- `(start x y)` sets the next slot's starting position. Slots without one keep their
+  corner: (150,150), (650,150), (150,650), (650,650).
+- `arena-size` is 800.
+
+The first comment line is the description shown by `--maps` and in the window. To add a
+map, put a `.scm` file in `maps/`; or play any file with `--map path/to/file.scm`. A map
+that cannot be played is refused with a message saying why (a block outside the arena, a
+start inside a block, a Scheme error).
+
+Programs see the map through their sensors: `(obstacles)`, `(scan bearing)`,
+`(enemy-visible?)` and `(clear-shot? x y)` all answer for the map being played, so a tank
+written against those works on every map.
+
+Map files run inside the arena itself, not in a separate process as tank programs do:
+load maps you trust. A map with an endless loop will hang the game.
 
 ## Build
 
@@ -76,7 +127,7 @@ cmake --build build-source -j4
   to 12°. Requests beyond those limits are clamped.
 - Shells travel at 390 units/s and do 20 damage; a tank has 100 health and reloads in
   0.65 s.
-- Five blocks stand in the arena. They stop tanks and shells and block line of sight.
+- The map's blocks stop tanks and shells and block line of sight.
 - Every tank sees the same snapshot of the world, taken before anyone moves that tick.
 - A brain has 80 ms to answer a tick. If it is late its tank coasts until the answer
   arrives; a brain that has not answered for 500 ms is disqualified. A Scheme error
@@ -175,6 +226,7 @@ enemy), `(steer-toward! bearing)` (turn toward a bearing but veer around blocks)
 | `src/geometry.h` | Game constants, angles, blocks, rays and collision |
 | `src/arena.{h,cpp}` | The match: tanks, shells, and one tick of the rules |
 | `src/protocol.{h,cpp}` | The two lines exchanged per tick between arena and brain |
+| `src/map.{h,cpp}` | Battlefield layouts: loading and checking `maps/*.scm` |
 | `src/brain_process.{h,cpp}` | The arena's handle on a brain: fork, pipes, deadlines |
 | `src/brain.{h,cpp}` | The child process: one Scheme engine and the procedures it offers |
 | `src/tournament.{h,cpp}` | Headless matches and the tournament table |
@@ -183,6 +235,7 @@ enemy), `(steer-toward! bearing)` (turn toward a bearing but veer around blocks)
 | `src/selftest.{h,cpp}` | Tests for all of the above |
 | `scheme/prelude.scm` | Scheme helpers shared by every brain |
 | `bots/*.scm` | The shipped programs |
+| `maps/*.scm` | The shipped maps |
 
 The same executable is both the arena and, started with `--brain <file>`, one tank's
 brain. Each tick the arena writes one line describing the world to every brain and reads

@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <stdexcept>
@@ -171,7 +172,7 @@ void Brain::bind_sensors() {
         return incoming;
     });
     s.bind("obstacles", [] {                // the blocks: ((left top right bottom) ...)
-        return std::vector<Rect>(obstacles().begin(), obstacles().end());
+        return obstacles();
     });
 
     // The keyboard, for a tank a person drives: (key-down? 'left). Every program can see
@@ -245,8 +246,18 @@ Command Brain::tick(const Snapshot& world) {
 
 }  // namespace
 
-int run_brain(const std::string& program_path, const std::string& prelude_path) {
+int run_brain(const std::string& program_path, const std::string& prelude_path,
+              const std::string& blocks_path) {
     try {
+        // The map's blocks, one "left top right bottom" per line, as the arena wrote them.
+        if (!blocks_path.empty()) {
+            std::ifstream in(blocks_path);
+            if (!in) throw std::runtime_error("cannot read the map's blocks: " + blocks_path);
+            std::vector<Rect> blocks;
+            Rect block{};
+            while (in >> block.left >> block.top >> block.right >> block.bottom) blocks.push_back(block);
+            set_obstacles(std::move(blocks));
+        }
         Brain brain(prelude_path, program_path);
         std::cout << "READY " << (brain.style() == Style::Callback ? "tick" : "run") << "\n" << std::flush;
 

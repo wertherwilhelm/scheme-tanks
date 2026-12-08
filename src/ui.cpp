@@ -8,6 +8,7 @@
 #include <X11/keysym.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -239,7 +240,7 @@ private:
 
 // ---- The application ---------------------------------------------------------------------
 
-enum class Action { ToggleRun, Step, Restart, CycleSpeed, SaveBrain, NewTank };
+enum class Action { ToggleRun, Step, Restart, CycleSpeed, SaveBrain, NewTank, NextMap };
 
 // Where typing goes.
 enum class Focus {
@@ -325,6 +326,9 @@ public:
                 break;
             case Action::NewTank:
                 open_new_tank_dialog();
+                break;
+            case Action::NextMap:
+                load_next_map();
                 break;
         }
     }
@@ -432,6 +436,26 @@ public:
 
     void on_key_release(XKeyEvent& event) {
         m_held_keys &= ~drive_key(XLookupKeysym(&event, 0));
+    }
+
+    /// Switch to the next map in the maps directory and start a new match on it.
+    void load_next_map() {
+        const std::vector<MapFile> maps = map_library();
+        if (maps.empty()) {
+            m_notice = "No .scm files found in the maps directory.";
+            return;
+        }
+        std::size_t next = 0;
+        for (std::size_t i = 0; i < maps.size(); ++i)
+            if (maps[i].name == m_arena.map().name) next = (i + 1) % maps.size();
+        try {
+            m_arena.set_map(load_map(maps[next].path.string()));
+        } catch (const std::exception& failure) {
+            m_notice = failure.what();          // a broken map: say why, keep playing this one
+            return;
+        }
+        restart();
+        m_notice = "Map: " + maps[next].summary;
     }
 
     void set_focus(Focus focus) {
@@ -556,8 +580,9 @@ private:
         add(62, "Step", Action::Step);
         add(84, "Restart", Action::Restart);
         add(50, std::to_string(m_speed) + "x", Action::CycleSpeed);
-        add(100, "Save brain", Action::SaveBrain);
-        add(92, "New tank", Action::NewTank);
+        add(60, "Save", Action::SaveBrain);
+        add(88, "New tank", Action::NewTank);
+        add(54, "Map", Action::NextMap);
     }
 
     void draw_battlefield() {
@@ -572,7 +597,7 @@ private:
             m_canvas.line(kMargin, kArenaTop + offset, kMargin + size, kArenaTop + offset, color::arena_grid);
         }
         m_canvas.text(kMargin + 14, kArenaTop + 23,
-                      driving ? "DRIVING / arrow keys + space" : "LIVE FIRE / 800 x 800  (click here to drive)",
+                      driving ? "DRIVING / arrow keys + space" : map_caption() + "  (click here to drive)",
                       driving ? color::arena_border_driving : color::text_faint);
 
         for (const Rect& block : obstacles()) {
@@ -606,7 +631,8 @@ private:
 
         std::ostringstream summary;
         summary << "T+ " << static_cast<int>(m_arena.time) << "s / " << static_cast<int>(kMatchSeconds)
-                << "s     " << m_arena.alive_count() << " alive     " << m_arena.shells.size() << " shells";
+                << "s     " << m_arena.alive_count() << " alive     " << m_arena.shells.size()
+                << " shells     map: " << m_arena.map().name;
         m_canvas.text(kMargin, kArenaTop + size + 27, summary.str(), "#b2c5d3");
         m_canvas.text(kMargin, kArenaTop + size + 49,
                       "30 Hz fixed simulation | blocks stop shells and tanks | 20 damage / hit",
@@ -729,6 +755,12 @@ private:
         m_canvas.text(x, m_canvas.height() - 39,
                       "(enemy-bearing) (enemy-visible?) (scan deg) (enemies) (shells) (key-down? 'up)",
                       color::hint, Font::Mono);
+    }
+
+    std::string map_caption() const {
+        std::string name = m_arena.map().name;
+        for (char& c : name) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        return name + " / 800 x 800";
     }
 
     void draw_new_tank_dialog() {
@@ -951,10 +983,22 @@ int run_ui_test(Arena& arena, const std::string& screenshot_path) {
     app.set_focus(Focus::Arena);
     arena.keys = 0;
 
+    // The Map button moves to the next layout and restarts on it.
+    const std::string first_map = arena.map().name;
+    const std::size_t first_blocks = obstacles().size();
+    app.perform(Action::NextMap);
+    require(arena.map().name != first_map, "Map switches to another map");
+    require(app.running() && arena.time == 0, "and starts a new match on it");
+    for (int tick = 0; tick < 45 && !arena.ended; ++tick) arena.step();
+    app.save_screenshot(screenshot_path + ".map.ppm");
+    const std::size_t map_count = map_library().size();
+    for (std::size_t i = 1; i < map_count; ++i) app.perform(Action::NextMap);
+    require(arena.map().name == first_map && obstacles().size() == first_blocks, "cycling comes back round");
+
     app.restart();
     for (int tick = 0; tick < 75 && !arena.ended; ++tick) arena.step();
     app.save_screenshot(screenshot_path);
-    std::cout << "PASS window: controls, editor, new-tank dialog, driving, rendering; screenshot " << screenshot_path << "\n";
+    std::cout << "PASS window: controls, editor, new-tank dialog, driving, maps, rendering; screenshot " << screenshot_path << "\n";
     return 0;
 }
 

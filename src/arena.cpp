@@ -87,6 +87,18 @@ bool Arena::reset(const MatchOptions& options) {
     shells.clear();
     effects.clear();
 
+    // The map: this process's geometry uses its blocks from here on, and the brains are
+    // told them through a file (each brain does its own line-of-sight sums).
+    m_map = m_next_map;
+    set_obstacles(m_map.blocks);
+    const std::string blocks_path = (m_session_dir / "blocks.txt").string();
+    {
+        std::ofstream blocks(blocks_path);
+        blocks.precision(12);
+        for (const Rect& block : m_map.blocks)
+            blocks << block.left << ' ' << block.top << ' ' << block.right << ' ' << block.bottom << '\n';
+    }
+
     std::mt19937 random(options.seed);
     std::uniform_real_distribution<double> anywhere(60.0, kWorldSize - 60.0);
     std::uniform_real_distribution<double> any_angle(-180.0, 180.0);
@@ -108,9 +120,9 @@ bool Arena::reset(const MatchOptions& options) {
             }
             tank.heading = any_angle(random);
         } else {
-            // The four corners, each facing the centre.
-            tank.x = (slot % 2) ? 650 : 150;
-            tank.y = (slot / 2) ? 650 : 150;
+            // Where the map says (the four corners unless it gives starts), facing the centre.
+            tank.x = m_map.starts[slot].first;
+            tank.y = m_map.starts[slot].second;
             tank.heading = bearing_of(kWorldSize / 2 - tank.x, kWorldSize / 2 - tank.y);
         }
         tank.turret = tank.heading;
@@ -129,7 +141,7 @@ bool Arena::reset(const MatchOptions& options) {
             std::ofstream program(tank.program_path);
             program << tank.source;
         }
-        if (tank.brain.start(m_executable, tank.program_path)) {
+        if (tank.brain.start(m_executable, tank.program_path, blocks_path)) {
             tank.status = "Running";
         } else {
             tank.status = tank.brain.error();
@@ -407,7 +419,7 @@ void Arena::age_effects() {
 }
 
 void Arena::check_for_end() {
-    if (alive_count() > 1 && time < kMatchSeconds) return;
+    if (alive_count() > 1 && time < kMatchSeconds - 1e-9) return;   // (time is a sum of 1/30s)
     ended = true;
 
     // Last tank standing wins; at the time limit, the healthiest; equal health is a draw.

@@ -15,7 +15,8 @@ constexpr int kStartupTimeoutMs = 3000;        // engine start + prelude + progr
 constexpr std::size_t kMaxUnreadBytes = 8192;  // a brain that floods the pipe is cut off
 }  // namespace
 
-bool BrainProcess::start(const std::string& executable, const std::string& program_path) {
+bool BrainProcess::start(const std::string& executable, const std::string& program_path,
+                         const std::string& blocks_path) {
     stop();
     m_error.clear();
     m_style.clear();
@@ -39,7 +40,8 @@ bool BrainProcess::start(const std::string& executable, const std::string& progr
         dup2(to_brain[0], STDIN_FILENO);
         dup2(from_brain[1], STDOUT_FILENO);
         for (int fd = 3; fd < 1024; ++fd) close(fd);
-        execl(executable.c_str(), executable.c_str(), "--brain", program_path.c_str(), nullptr);
+        execl(executable.c_str(), executable.c_str(), "--brain", program_path.c_str(),
+              blocks_path.c_str(), nullptr);
         _exit(127);
     }
 

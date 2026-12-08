@@ -25,7 +25,8 @@ public:
 
     /// Launch `executable --brain program_path` and wait for its READY line.
     /// On failure returns false and error() says why (including a Scheme load error).
-    bool start(const std::string& executable, const std::string& program_path);
+    bool start(const std::string& executable, const std::string& program_path,
+               const std::string& blocks_path);
 
     /// Kill and reap the process, if any. Safe to call repeatedly.
     void stop();

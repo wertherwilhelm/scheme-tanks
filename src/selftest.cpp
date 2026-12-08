@@ -3,11 +3,13 @@
 #include "arena.h"
 #include "editor.h"
 #include "geometry.h"
+#include "map.h"
 #include "protocol.h"
 
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -287,6 +289,112 @@ void test_errors_are_contained(Arena& arena) {
     pass("runtime, syntax and missing-entry-point errors are contained");
 }
 
+// ---- Maps --------------------------------------------------------------------------------
+
+/// Write `text` as a map file in the temp directory and return its path.
+std::string scratch_map(const std::string& name, const std::string& text) {
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / (name + ".scm");
+    std::ofstream(path) << text;
+    return path.string();
+}
+
+/// The message load_map fails with for `text` (fails the test if it loads).
+std::string map_error(const std::string& text) {
+    try {
+        (void)load_map(scratch_map("tanks-selftest-bad-map", text));
+    } catch (const std::exception& failure) {
+        return failure.what();
+    }
+    throw std::runtime_error("TEST FAILED: this map should not load:\n" + text);
+}
+
+void test_maps_load() {
+    // Every shipped map loads and is playable as it stands.
+    const std::vector<MapFile> shipped = map_library();
+    require(shipped.size() >= 5, "the maps directory has the shipped maps");
+    for (const MapFile& file : shipped) {
+        const Map map = load_map(file.name);
+        require(map.name == file.name && !file.summary.empty(), "map " + file.name + " has a name and a summary");
+        for (const auto& [x, y] : map.starts) {
+            set_obstacles(map.blocks);
+            require(is_open_ground(x, y, kTankRadius), "map " + file.name + " starts its tanks on open ground");
+        }
+    }
+    set_obstacles(default_obstacles());
+
+    const Map crossroads = load_map("crossroads");
+    require(crossroads.blocks.size() == 5 && near(crossroads.blocks[0].left, 360), "crossroads is the original layout");
+    require(near(crossroads.starts[3].first, 650) && near(crossroads.starts[3].second, 650), "with the corner starts");
+    require(load_map("open").blocks.empty(), "a map may have no blocks");
+    require(load_map("pillars").blocks.size() == 16, "a map can build its blocks in a loop");
+
+    // A map is Scheme: it can compute, and it can give its own starts.
+    const Map made = load_map(scratch_map("tanks-selftest-map",
+        "; TEST / two blocks from a loop\n"
+        "(let loop ((x 300)) (if (< x 500) (begin (block x 390 (+ x 50) 410) (loop (+ x 100)))))\n"
+        "(start 100 400) (start 700 400)\n"));
+    require(made.blocks.size() == 2 && near(made.blocks[1].left, 400) && near(made.blocks[1].right, 450), "computed blocks");
+    require(near(made.starts[0].first, 100) && near(made.starts[1].first, 700), "the starts it gives");
+    require(near(made.starts[2].first, 150) && near(made.starts[2].second, 650), "the rest keep their corners");
+    require(made.summary == "TEST / two blocks from a loop", "the first comment line is the summary");
+
+    // Mistakes are reported, naming the map and the problem.
+    require(map_error("(block 10 10 5 20)").find("left < right") != std::string::npos, "an inside-out block");
+    require(map_error("(block 700 700 900 720)").find("inside the arena") != std::string::npos, "a block off the edge");
+    require(map_error("(block 100 100 200 200)").find("start 1 (150, 150) is inside or touching a block")
+                != std::string::npos, "a block on a default start");
+    require(map_error("(start 400 400) (block 380 380 420 420)").find("inside or touching a block") != std::string::npos,
+            "a start inside a block");
+    require(map_error("(start 5 5)").find("outside the arena") != std::string::npos, "a start off the edge");
+    require(map_error("(start 300 300) (start 310 300)").find("on top of start 1") != std::string::npos, "two starts together");
+    require(map_error("(block 1 2 3)").find("block: expected 4 arguments, got 3") != std::string::npos, "a wrong argument count");
+    require(map_error("(block 1 2 3").find("map tanks-selftest-bad-map") != std::string::npos, "a syntax error names the map");
+    try {
+        (void)load_map("no-such-map");
+        throw std::logic_error("loaded a missing map");
+    } catch (const std::runtime_error&) {}
+    pass("maps: shipped maps load; computed maps; mistakes are reported");
+}
+
+void test_playing_on_a_map(Arena& arena) {
+    // One wall down the middle: the first tank alone on the west side, the rest east of it.
+    arena.set_map(load_map(scratch_map("tanks-selftest-wall",
+        "(block 395 0 405 800)\n(start 100 400) (start 700 400) (start 700 100) (start 700 700)\n")));
+    load(arena,
+         "(define (tick)"
+         "  (throttle! (if (= (length (obstacles)) 1) 1 -1))"                       // the brain knows the map
+         "  (turn! (if (< (abs (- (scan 0) 295)) 0.001) 6 -6))"                     // 395 - 100
+         "  (aim! (if (enemy-visible?) 12 -12))"                                    // the wall hides everyone
+         "  (fire!))",
+         kIdle);
+    require(arena.reset(), "programs load on a custom map");
+    require(arena.map().name == "tanks-selftest-wall" && obstacles().size() == 1, "reset() puts the map in play");
+    require(near(arena.tanks[0].x, 100) && near(arena.tanks[0].y, 400) && near(arena.tanks[1].x, 700),
+            "tanks start where the map says");
+    arena.step();
+    const Tank& tank = arena.tanks[0];
+    require(tank.alive(), "the program ran: " + tank.status);
+    require(tank.command.drive == 1, "(obstacles) is this map's blocks");
+    require(tank.command.turn == 6, "(scan) measures to this map's wall");
+    require(tank.command.aim == -12, "(enemy-visible?) is blocked by this map's wall");
+
+    // The arena's physics uses the same wall: shells stop at it, tanks cannot cross it.
+    arena.tanks[0].turret = 0;
+    for (int tick = 0; tick < 90; ++tick) arena.step();
+    require(arena.tanks[0].shots >= 3 && arena.tanks[0].hits == 0 && arena.tanks[1].health == kStartHealth,
+            "shells stop at the map's wall");
+    require(arena.tanks[0].x < 395 - kTankRadius + 0.001, "and so does the tank");
+
+    // Scattered starts avoid this map's blocks; changing back restores the default.
+    arena.set_map(load_map("pillars"));
+    require(arena.reset({.random_start = true, .seed = 11}), "scattered start on pillars");
+    for (const Tank& placed : arena.tanks)
+        require(is_open_ground(placed.x, placed.y, kTankRadius), "a scattered tank avoids the pillars");
+    arena.set_map(Map{});
+    require(arena.reset() && obstacles().size() == 5 && near(arena.tanks[0].x, 150), "the default map is back");
+    pass("a match is played on the chosen map, by arena and brains alike");
+}
+
 // A tank a person drives: the shipped player program turns held keys into commands.
 void test_player_tank(Arena& arena) {
     std::string player;
@@ -383,6 +491,7 @@ int run_self_test(const std::string& executable) {
         test_geometry();
         test_protocol();
         test_editor();
+        test_maps_load();
 
         Arena arena(executable);
         test_sample_battle(arena);
@@ -394,6 +503,7 @@ int run_self_test(const std::string& executable) {
         test_errors_are_contained(arena);
         test_random_starts(arena);
         test_player_tank(arena);
+        test_playing_on_a_map(arena);
         test_every_evaluator_plays_the_same_match(executable);
         std::cout << "All self-tests passed.\n";
         return 0;
