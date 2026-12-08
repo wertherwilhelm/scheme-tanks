@@ -1,0 +1,8 @@
+; SNIPER / hold range and lead a moving target.
+; (lead-bearing) aims where the enemy will be when the shell arrives.
+(define (tick)
+  (steer-toward! (enemy-bearing))
+  (throttle! (if (< (enemy-distance) 310) -0.65 0.2))
+  (aim-toward! (lead-bearing))
+  (if (and (enemy-visible?) (aimed-at? (lead-bearing) 4))
+      (fire!)))
